@@ -124,6 +124,8 @@ def classify(summary: dict[str, Any]) -> dict[str, list[str]]:
         pending.append("PR is still draft")
     if pr.get("mergeable") == "CONFLICTING":
         blocking.append("PR has merge conflicts")
+    elif pr.get("state") == "OPEN" and pr.get("mergeable") == "UNKNOWN":
+        pending.append("PR mergeability is still being calculated")
     if review_decision == "CHANGES_REQUESTED":
         blocking.append("Review decision is CHANGES_REQUESTED")
     if pr.get("state") == "OPEN" and review_decision in {"REVIEW_REQUIRED", None}:
@@ -177,7 +179,7 @@ def comment_excerpt(comment: dict[str, Any]) -> str:
     first_line = body.splitlines()[0] if body else ""
     if len(first_line) > 140:
         first_line = first_line[:137] + "..."
-    author = (comment.get("author") or {}).get("login") or comment.get("user", {}).get("login") or "unknown"
+    author = (comment.get("author") or {}).get("login") or (comment.get("user") or {}).get("login") or "unknown"
     return f"{author}: {first_line or '(empty comment)'}"
 
 

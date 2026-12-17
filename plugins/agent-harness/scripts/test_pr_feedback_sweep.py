@@ -23,14 +23,14 @@ if sys.argv[1:3] == ["pr", "view"]:
         "number": 8,
         "state": "OPEN",
         "isDraft": False,
-        "mergeable": "MERGEABLE",
+        "mergeable": os.environ.get("GH_MERGEABLE", "MERGEABLE"),
         "reviewDecision": "APPROVED",
         "comments": [],
         "reviews": [],
         "statusCheckRollup": [],
     }))
 elif sys.argv[1] == "api":
-    print("[]")
+    print(os.environ.get("GH_INLINE_PAGES", "[]"))
 elif sys.argv[1:3] == ["pr", "checks"]:
     sys.stdout.write(os.environ["GH_CHECKS_PAYLOAD"])
     sys.stderr.write(os.environ.get("GH_CHECKS_ERROR", ""))
@@ -64,6 +64,26 @@ class CheckLookupTests(unittest.TestCase):
             capture_output=True,
             text=True,
         )
+
+    def test_pending_mergeability_is_not_a_conflict_or_a_clean_gate(self) -> None:
+        self.env["GH_MERGEABLE"] = "UNKNOWN"
+        for flags, expected in [
+            ((), 0),
+            (("--fail-on-blocking",), 0),
+            (("--fail-on-pending",), 2),
+            (("--fail-on-pending", "--fail-on-blocking"), 2),
+        ]:
+            with self.subTest(flags=flags):
+                result = self.sweep("[]", 0, *flags)
+                self.assertEqual(result.returncode, expected, result.stderr)
+                status = json.loads(result.stdout)["classification"]
+                self.assertEqual(status["blocking"], [])
+                self.assertEqual(status["pending"], ["PR mergeability is still being calculated"])
+
+        self.env["GH_MERGEABLE"] = "CONFLICTING"
+        conflict = self.sweep("[]", 0, "--fail-on-blocking")
+        self.assertEqual(conflict.returncode, 2)
+        self.assertIn("PR has merge conflicts", json.loads(conflict.stdout)["classification"]["blocking"])
 
     def test_lookup_failure_never_succeeds(self) -> None:
         for error in ["network down", "no checks reported on the 'topic' branch"]:
@@ -104,6 +124,27 @@ class CheckLookupTests(unittest.TestCase):
                     result = self.sweep(json.dumps(checks), exit_code, flag)
                     self.assertEqual(result.returncode, expected, result.stderr)
                     self.assertEqual(json.loads(result.stdout)["checks"], checks)
+
+    def test_markdown_keeps_inline_comments_without_a_user(self) -> None:
+        comments = [
+            {"path": "a.py", "line": 7, "user": None, "body": "Keep both cases"},
+            {"path": "b.py", "line": 8, "user": {"login": "sam"}, "body": "Looks good"},
+        ]
+        result = subprocess.run(
+            [sys.executable, str(SWEEP), "8", "--repo", "owner/repo"],
+            env={
+                **self.env,
+                "GH_INLINE_PAGES": json.dumps([comments]),
+                "GH_CHECKS_PAYLOAD": "[]",
+                "GH_CHECKS_EXIT": "0",
+            },
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("- Inline comments: 2", result.stdout)
+        self.assertIn("- a.py:7 unknown: Keep both cases", result.stdout)
+        self.assertIn("- b.py:8 sam: Looks good", result.stdout)
 
     def test_successful_empty_array_is_valid(self) -> None:
         result = self.sweep("[]", 0, "--fail-on-blocking", "--fail-on-pending")
