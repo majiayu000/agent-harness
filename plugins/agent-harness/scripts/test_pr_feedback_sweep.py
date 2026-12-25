@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import tracemalloc
 import unittest
 from pathlib import Path
 
@@ -145,6 +146,31 @@ class CheckLookupTests(unittest.TestCase):
         self.assertIn("- Inline comments: 2", result.stdout)
         self.assertIn("- a.py:7 unknown: Keep both cases", result.stdout)
         self.assertIn("- b.py:8 sam: Looks good", result.stdout)
+
+    def test_excerpt_does_not_materialize_every_comment_line(self) -> None:
+        from pr_feedback_sweep import comment_excerpt
+
+        # Match Python splitlines semantics, including the less common
+        # Unicode and control-character separators, after CR removal.
+        for sep in ["\n", "\r\n", "\r", "\v", "\f", "\x1c",
+                    "\x1d", "\x1e", "\x85", "\u2028", "\u2029"]:
+            for first in ["hello", "A" * 140, "λ" * 141]:
+                body = f"  {first}{sep}remaining  "
+                normalized = body.strip().replace("\r", "")
+                expected = normalized.splitlines()[0]
+                if len(expected) > 140:
+                    expected = expected[:137] + "..."
+                self.assertEqual(comment_excerpt({"body": body}), f"unknown: {expected}")
+
+        body = "first\n" + "synthetic review line\n" * 100_000 + "last"
+        tracemalloc.start()
+        try:
+            self.assertEqual(comment_excerpt({"body": body}), "unknown: first")
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        print(f"excerpt peak bytes={peak}")
+        self.assertLess(peak, 64 * 1024)
 
     def test_successful_empty_array_is_valid(self) -> None:
         result = self.sweep("[]", 0, "--fail-on-blocking", "--fail-on-pending")
