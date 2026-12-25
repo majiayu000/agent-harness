@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import sys
+import tracemalloc
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -39,6 +40,32 @@ def main() -> int:
     ]
     newest = find_workpad(owned_many, author_login="Operator")
     assert newest is not None and newest["id"] == 5
+
+    ties = [
+        comment("operator", "2026-09-13T12:00:00Z", cid=7),
+        comment("OPERATOR", "2026-09-13T12:00:00Z", cid=8),
+        comment("operator", "2026-09-13T13:00:00Z", with_marker=False, cid=9),
+        {"id": 10, "body": MARKER, "created_at": "2026-09-13T14:00:00Z", "user": None},
+    ]
+    assert find_workpad(ties, author_login="operator") is ties[0]
+    assert find_workpad(ties[::-1], author_login="operator") is ties[1]
+    assert find_workpad([], author_login="operator") is None
+
+    # Build the fixture before tracing: this measures selection's temporary storage,
+    # not the already-loaded comments. Sorting a candidate list scales with its size.
+    large = [
+        comment("operator", f"{i % 1000:04d}", cid=i)
+        for i in range(32768)
+    ]
+    tracemalloc.start()
+    try:
+        selected = find_workpad(large, author_login="operator")
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    print(f"workpad selection peak bytes: {peak}")
+    assert selected is large[999]
+    assert peak < 65536, f"selection used {peak} bytes of temporary storage"
 
     print("test_workpad_find: ok")
     return 0
