@@ -108,14 +108,14 @@ def find_workpad(
     instead of reusing attacker-controlled text.
     """
     author = author_login.casefold()
-    candidates = [
+    candidates = (
         comment
         for comment in comments
         if MARKER in str(comment.get("body", ""))
         and (comment_author_login(comment) or "").casefold() == author
-    ]
-    candidates.sort(key=lambda comment: str(comment.get("created_at", "")), reverse=True)
-    return candidates[0] if candidates else None
+    )
+    # max retains the first item on equal keys, like the previous stable sort.
+    return max(candidates, key=lambda comment: str(comment.get("created_at", "")), default=None)
 
 
 def git_value(args: list[str], fallback: str = "unknown") -> str:
