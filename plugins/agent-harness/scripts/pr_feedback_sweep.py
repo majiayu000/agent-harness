@@ -176,9 +176,11 @@ def build_summary(repo: str, target: str, number_hint: int) -> dict[str, Any]:
 
 def comment_excerpt(comment: dict[str, Any]) -> str:
     body = str(comment.get("body") or "").strip().replace("\r", "")
-    first_line = body.splitlines()[0] if body else ""
-    if len(first_line) > 140:
-        first_line = first_line[:137] + "..."
+    # Find just the first splitlines boundary rather than retaining a list
+    # of every line of a potentially large review comment. CR was removed above.
+    boundary = re.search(r"[\n\v\f\x1c-\x1e\x85\u2028\u2029]", body)
+    end = boundary.start() if boundary else len(body)
+    first_line = body[:137] + "..." if end > 140 else body[:end]
     author = (comment.get("author") or {}).get("login") or (comment.get("user") or {}).get("login") or "unknown"
     return f"{author}: {first_line or '(empty comment)'}"
 
