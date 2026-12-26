@@ -58,6 +58,16 @@ section "Agent Harness Doctor"
 
 check_command git
 check_command gh
+# workpad.py uses datetime.UTC, introduced in Python 3.11.
+if ! command -v python3 >/dev/null 2>&1; then
+  printf '%s\n' "- python3: missing"
+  status="Needs setup"
+elif python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))' >/dev/null 2>&1; then
+  printf '%s\n' "- python3: ok (3.11+)"
+else
+  printf '%s\n' "- python3: requires 3.11+"
+  status="Needs setup"
+fi
 
 root=""
 root_resolved=0
