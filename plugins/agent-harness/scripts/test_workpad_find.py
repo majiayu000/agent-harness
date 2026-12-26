@@ -139,6 +139,69 @@ else:
                 assert not any(arg.startswith("body=") for c in calls for arg in c), calls
             print(f"workpad CLI {expected} error={error} commands={len(calls)}")
 
+        # A pasted URL must identify the exact GitHub issue, not merely contain
+        # a matching substring. Exercise the real CLI through the fake gh.
+        env = {**os.environ, "PATH": str(root), "CALL_LOG": str(log),
+               "COMMENTS": "[]", "BODY_LOG": str(body_log), "WRITE_ERROR": "0"}
+        valid_targets = [
+            "https://github.com/owner/repo/issues/8",
+            "https://github.com/owner/repo/issues/8/",
+            "https://github.com/owner/repo/issues/8?notification_referrer_id=1#issuecomment-4",
+            "https://github.com/owner/repo/pull/8/files#diff-123",
+            "https://github.com/owner/repo/pull/8/commits/abc1234",
+            "https://github.com/owner/repo/pull/8/files/abc1234",
+            "https://github.com/owner/repo/pull/8/checks?check_run_id=42",
+            "https://github.com/owner/repo/pull/8/",
+            "https://github.com/owner/repo/pull/8/conflicts",
+            "http://github.com/owner/repo/issues/8",
+            "GITHUB.COM/owner/repo/issues/8",
+            "https://www.github.com/owner/repo/issues/8",
+            "owner/repo#8",
+            "8",
+        ]
+        invalid_targets = [
+            "https://notgithub.com/owner/repo/issues/8",
+            "https://example.invalid/github.com/owner/repo/issues/8",
+            "https://github.com/owner/repo/issues/8typo",
+            "https://github.com/owner/repo/pull/8.5",
+            "prefix github.com/owner/repo/issues/8",
+            "https://example.invalid/?next=github.com/owner/repo/issues/8",
+            "https://github.com@external.invalid/github.com/owner/repo/issues/8",
+            "https://github.com/owner/repo/issues/8 trailing",
+            "https://example.invalid/path#8",
+            "owner/repo/other#8",
+            "https://github.com/owner/repo/issues/8/../9",
+            "https://github.com/owner/repo/issues/8/%2e%2e/9",
+            "https://github.com/owner/repo/pull/8/files/../../9",
+            "https://github.com/owner/repo/issues/8/9",
+            "https://github.com/owner/repo/pull/8//files",
+        ]
+        rejected = []
+        for target in invalid_targets:
+            log.write_text("")
+            body_log.unlink(missing_ok=True)
+            result = subprocess.run([sys.executable, str(script), target, "--repo", "owner/repo",
+                                     "--body-file", str(body_file)],
+                                    env=env, capture_output=True, text=True)
+            calls = [json.loads(line) for line in log.read_text().splitlines()]
+            rejected.append((target, result.returncode != 0 and not result.stdout
+                             and "Issue target must be a GitHub issue URL" in result.stderr
+                             and not calls and not body_log.exists()))
+        assert all(ok for _, ok in rejected), rejected
+        for target in valid_targets:
+            log.write_text("")
+            body_log.unlink(missing_ok=True)
+            result = subprocess.run([sys.executable, str(script), target, "--repo", "owner/repo",
+                                     "--body-file", str(body_file)],
+                                    env=env, capture_output=True, text=True)
+            assert result.returncode == 0, (target, result.stderr)
+            assert json.loads(result.stdout) == {"repo": "owner/repo", "issue": 8,
+                                                 "action": "created", "comment_url": "created"}
+            calls = [json.loads(line) for line in log.read_text().splitlines()]
+            assert calls[-1] == ["gh", "api", "-X", "POST", "repos/owner/repo/issues/8/comments",
+                                 "--input", "-"], (target, calls)
+        print(f"workpad CLI exact target: {len(rejected)} rejected without commands; {len(valid_targets)} accepted")
+
 
 def main() -> int:
     foreign_only = [comment("attacker", "2026-09-13T10:00:00Z", cid=1)]
