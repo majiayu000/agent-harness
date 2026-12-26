@@ -17,19 +17,19 @@ from typing import Any
 MARKER = "## Agent Harness Workpad"
 
 
-def run(args: list[str], *, check: bool = True) -> subprocess.CompletedProcess[str]:
+def run(args: list[str], *, check: bool = True, input_text: str | None = None) -> subprocess.CompletedProcess[str]:
     # gh colorizes `--json` on a pipe when CLICOLOR_FORCE is set. Child only.
     env = os.environ.copy()
     env["CLICOLOR_FORCE"] = "0"
-    result = subprocess.run(args, text=True, capture_output=True, env=env)
+    result = subprocess.run(args, text=True, capture_output=True, env=env, input=input_text)
     if check and result.returncode != 0:
         message = result.stderr.strip() or result.stdout.strip() or "command failed"
         raise SystemExit(f"{' '.join(args)}\n{message}")
     return result
 
 
-def gh_json(args: list[str], *, check: bool = True) -> Any:
-    result = run(["gh", *args], check=check)
+def gh_json(args: list[str], *, check: bool = True, input_text: str | None = None) -> Any:
+    result = run(["gh", *args], check=check, input_text=input_text)
     if result.returncode != 0 or result.stdout.strip() == "":
         return None
     return json.loads(result.stdout)
@@ -215,6 +215,9 @@ def upsert_comment(repo: str, number: int, body: str | Callable[[], str], *, rep
     # Construct the default body only when it will actually be written.
     if callable(body):
         body = body()
+    # Keep the workpad text out of process argv (and command error diagnostics).
+    # gh sends the complete JSON request body from stdin without an argv limit.
+    payload = json.dumps({"body": body})
 
     if existing and replace:
         return "updated", gh_json(
@@ -223,18 +226,22 @@ def upsert_comment(repo: str, number: int, body: str | Callable[[], str], *, rep
                 "-X",
                 "PATCH",
                 f"repos/{repo}/issues/comments/{existing['id']}",
-                "-f",
-                f"body={body}",
-            ]
+                "--input",
+                "-",
+            ],
+            input_text=payload,
         )
 
     return "created", gh_json(
         [
             "api",
+            "-X",
+            "POST",
             f"repos/{repo}/issues/{number}/comments",
-            "-f",
-            f"body={body}",
-        ]
+            "--input",
+            "-",
+        ],
+        input_text=payload,
     )
 
 
