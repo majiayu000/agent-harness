@@ -43,12 +43,20 @@ def current_repo() -> str:
 def parse_issue(target: str, repo: str | None) -> tuple[str, int]:
     target = target.strip()
 
-    url_match = re.search(r"github\.com/([^/]+)/([^/]+)/(?:issues|pull)/(\d+)", target)
+    # Match the complete reference: an embedded/foreign URL or a partial issue
+    # number must not be interpreted as a target for a GitHub comment write.
+    url_match = re.fullmatch(
+        r"(?i:(?:https?://)?(?:www\.)?github\.com)/([A-Za-z0-9-]+)/([A-Za-z0-9_.-]+)"
+        r"/(?:issues/([0-9]+)|pull/([0-9]+)"
+        r"(?:/(?:files|commits)(?:/[0-9a-fA-F]{4,64})?|/(?:checks|changes|conflicts))?)"
+        r"/?(?:[?#][^\s]*)?",
+        target,
+    )
     if url_match:
-        owner, name, number = url_match.groups()
-        return f"{owner}/{name}", int(number)
+        owner, name, issue_number, pr_number = url_match.groups()
+        return f"{owner}/{name}", int(issue_number or pr_number)
 
-    shorthand_match = re.fullmatch(r"([^/\s]+/[^#\s]+)#(\d+)", target)
+    shorthand_match = re.fullmatch(r"([A-Za-z0-9-]+/[A-Za-z0-9_.-]+)#(\d+)", target)
     if shorthand_match:
         parsed_repo, number = shorthand_match.groups()
         return parsed_repo, int(number)
