@@ -175,12 +175,34 @@ def build_summary(repo: str, target: str, number_hint: int) -> dict[str, Any]:
 
 
 def comment_excerpt(comment: dict[str, Any]) -> str:
-    body = str(comment.get("body") or "").strip().replace("\r", "")
-    # Find just the first splitlines boundary rather than retaining a list
-    # of every line of a potentially large review comment. CR was removed above.
-    boundary = re.search(r"[\n\v\f\x1c-\x1e\x85\u2028\u2029]", body)
-    end = boundary.start() if boundary else len(body)
-    first_line = body[:137] + "..." if end > 140 else body[:end]
+    body = str(comment.get("body") or "")
+    # Ordinary short comments keep the original direct normalization.
+    # Limit this path by characters so even wide strings remain small.
+    if len(body) <= 1024:
+        body = body.strip().replace("\r", "")
+        boundary = re.search(r"[\n\v\f\x1c-\x1e\x85\u2028\u2029]", body)
+        prefix = body[:boundary.start()] if boundary else body
+    else:
+        # Trim in bounded chunks, preserving str.strip's Unicode whitespace
+        # semantics before removing CR. Only retain enough of the first line
+        # to decide whether the 140-character excerpt needs an ellipsis.
+        start, end = 0, len(body)
+        while start < end and body[start].isspace():
+            chunk = body[start:min(start + 4096, end)]
+            start += len(chunk) - len(chunk.lstrip())
+        while start < end and body[end - 1].isspace():
+            chunk = body[max(start, end - 4096):end]
+            end -= len(chunk) - len(chunk.rstrip())
+        prefix = ""
+        while start < end and len(prefix) <= 140:
+            stop = min(start + 1024, end)
+            chunk = body[start:stop].replace("\r", "")
+            boundary = re.search(r"[\n\v\f\x1c-\x1e\x85\u2028\u2029]", chunk)
+            prefix += chunk[:min(boundary.start() if boundary else len(chunk), 141 - len(prefix))]
+            if boundary:
+                break
+            start = stop
+    first_line = prefix[:137] + "..." if len(prefix) > 140 else prefix
     author = (comment.get("author") or {}).get("login") or (comment.get("user") or {}).get("login") or "unknown"
     return f"{author}: {first_line or '(empty comment)'}"
 
