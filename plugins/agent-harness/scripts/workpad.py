@@ -10,6 +10,7 @@ import os
 import re
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -196,7 +197,7 @@ def build_default_body(repo: str, number: int, status: str | None) -> str:
 """
 
 
-def upsert_comment(repo: str, number: int, body: str, *, replace: bool) -> tuple[str, dict[str, Any]]:
+def upsert_comment(repo: str, number: int, body: str | Callable[[], str], *, replace: bool) -> tuple[str, dict[str, Any]]:
     viewer = gh_viewer_login()
     comments = issue_comments(repo, number)
     existing = find_workpad(comments, author_login=viewer)
@@ -211,6 +212,11 @@ def upsert_comment(repo: str, number: int, body: str, *, replace: bool) -> tuple
                 f"refusing to replace workpad comment {existing.get('id')} "
                 f"authored by {comment_author_login(existing)!r}; expected viewer {viewer!r}"
             )
+    # Construct the default body only when it will actually be written.
+    if callable(body):
+        body = body()
+
+    if existing and replace:
         return "updated", gh_json(
             [
                 "api",
@@ -244,12 +250,13 @@ def main() -> int:
 
     repo, number = parse_issue(args.issue, args.repo)
 
+    body: str | Callable[[], str]
     if args.body_file:
         body = args.body_file.read_text(encoding="utf-8")
         if MARKER not in body:
             body = f"{MARKER}\n\n{body.strip()}\n"
     else:
-        body = build_default_body(repo, number, args.status)
+        body = lambda: build_default_body(repo, number, args.status)
 
     action, comment = upsert_comment(repo, number, body, replace=args.replace or bool(args.body_file))
     url = comment.get("html_url") or comment.get("url")
