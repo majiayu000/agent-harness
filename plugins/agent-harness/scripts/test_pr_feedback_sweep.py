@@ -172,6 +172,34 @@ class CheckLookupTests(unittest.TestCase):
         print(f"excerpt peak bytes={peak}")
         self.assertLess(peak, 64 * 1024)
 
+    def test_excerpt_bounds_normalization_of_large_crlf_bodies(self) -> None:
+        from pr_feedback_sweep import comment_excerpt
+
+        def expected(body: str) -> str:
+            lines = body.strip().replace("\r", "").splitlines()
+            first = lines[0] if lines else ""
+            return "unknown: " + (first[:137] + "..." if len(first) > 140 else first or "(empty comment)")
+
+        # Normalization order matters: trailing whitespace is trimmed before
+        # CR deletion; all Python splitlines separators still terminate a line.
+        for body in [
+            "", " \r\n", " a \r\n ", " a \r\n b ", "x" + "\r" * 5000 + "y",
+            "\t" * 5000 + "λ" * 141 + "\r\n" + "z", "a" + " " * 5000,
+            "a" + " " * 5000 + "\r\nZ", "a\r\u2028b", "a\r\u0085b",
+        ]:
+            with self.subTest(length=len(body)):
+                self.assertEqual(comment_excerpt({"body": body}), expected(body))
+
+        body = " " * 100_000 + "first\r\n" + "synthetic review line\r\n" * 100_000 + " " * 100_000
+        tracemalloc.start()
+        try:
+            self.assertEqual(comment_excerpt({"body": body}), "unknown: first")
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        print(f"CRLF excerpt peak bytes={peak}")
+        self.assertLess(peak, 64 * 1024)
+
     def test_successful_empty_array_is_valid(self) -> None:
         result = self.sweep("[]", 0, "--fail-on-blocking", "--fail-on-pending")
         self.assertEqual(result.returncode, 0, result.stderr)
