@@ -112,6 +112,7 @@ and [marketplace manifest](.claude-plugin/marketplace.json). The source is under
 
 - Claude Code 2.1.123 or newer is recommended.
 - `git` must be available.
+- Python 3.11+ (`python3`) is required for the bundled workpad and feedback helpers.
 - GitHub access must be available through either the GitHub plugin/MCP tools or `gh` CLI.
 - Repository tests should be runnable from shell commands.
 

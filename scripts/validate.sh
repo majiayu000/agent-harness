@@ -58,6 +58,7 @@ python3 -m py_compile \
 
 python3 "$plugin/scripts/test_pr_feedback_sweep.py"
 python3 "$plugin/scripts/test_workpad_find.py"
+python3 "$plugin/scripts/test_doctor.py"
 
 if command -v claude >/dev/null 2>&1; then
   claude plugin validate "$plugin"
