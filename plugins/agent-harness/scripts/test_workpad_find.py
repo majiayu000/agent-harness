@@ -48,10 +48,21 @@ elif args[:2] == ["api", "user"]:
     print("operator")
 elif args == ["api", "repos/owner/repo/issues/8/comments", "--paginate", "--slurp"]:
     print(os.environ["COMMENTS"])
-elif args[:4] == ["api", "-X", "PATCH", "repos/owner/repo/issues/comments/2"]:
-    print(json.dumps({"html_url":"updated"}))
-elif args[:2] == ["api", "repos/owner/repo/issues/8/comments"]:
-    print(json.dumps({"html_url":"created"}))
+elif (args[:4] == ["api", "-X", "PATCH", "repos/owner/repo/issues/comments/2"]
+      or args[:4] == ["api", "-X", "POST", "repos/owner/repo/issues/8/comments"]
+      or args[:2] == ["api", "repos/owner/repo/issues/8/comments"]):
+    if "--input" in args:
+        assert args[-2:] == ["--input", "-"]
+        payload = json.load(sys.stdin)
+        assert set(payload) == {"body"} and isinstance(payload["body"], str)
+        body = payload["body"]
+    else:
+        # Old argv write path only to make the test reproduce the original defect.
+        body = args[args.index("-f") + 1][len("body="):]
+    Path(os.environ["BODY_LOG"]).write_text(body, encoding="utf-8")
+    if os.environ.get("WRITE_ERROR") == "1":
+        sys.exit("synthetic API refusal")
+    print(json.dumps({"html_url":"updated" if "PATCH" in args else "created"}))
 else:
     sys.exit("unexpected fake command")
 """
@@ -61,7 +72,10 @@ else:
             cmd.chmod(0o755)
         log = root / "log"
         body_file = root / "body.md"
-        body_file.write_text("custom")
+        body_file.write_text("SYNTHETIC_EVIDENCE_ONLY \n@- {owner} true λ 😀\n", encoding="utf-8")
+        large_body_file = root / "large.md"
+        large_body_file.write_text(MARKER + "\n" + "😀" * 65490 + "\n", encoding="utf-8")
+        body_log = root / "body-log"
         script = Path(__file__).with_name("workpad.py")
         owned = {**comment("OPERATOR", "2026-01-01", cid=2), "html_url":"reused"}
         foreign = comment("other", "2026-02-01", cid=3)
@@ -76,22 +90,33 @@ else:
             (["--replace"], [owned], True, "error", 3),
             (["--body-file", str(body_file)], [owned], False, "updated", 3),
             (["--body-file", str(body_file)], [foreign], False, "created", 3),
+            (["--body-file", str(large_body_file)], [owned], False, "updated", 3),
+            (["--body-file", str(large_body_file)], [], False, "created", 3),
+            (["--body-file", str(body_file)], [owned], False, "write-error", 3),
+            (["--body-file", str(body_file)], [], False, "write-error", 3),
         ]:
             log.write_text("")
+            body_log.unlink(missing_ok=True)
             env = {**os.environ, "PATH": str(root), "CALL_LOG": str(log),
-                   "COMMENTS": json.dumps([comments]), "ISSUE_ERROR": str(int(error))}
+                   "COMMENTS": json.dumps([comments]), "ISSUE_ERROR": str(int(error)),
+                   "BODY_LOG": str(body_log), "WRITE_ERROR": str(int(expected == "write-error"))}
             result = subprocess.run([sys.executable, str(script), "owner/repo#8", *flags],
                                     env=env, capture_output=True, text=True)
             calls = [json.loads(line) for line in log.read_text().splitlines()]
             if expected == "error":
                 assert result.returncode != 0 and not result.stdout, result
                 assert "synthetic issue view failure" in result.stderr, result.stderr
-                assert len(calls) == count and not any("-f" in c for c in calls), calls
+                assert len(calls) == count and not body_log.exists(), calls
                 continue
-            assert result.returncode == 0, (flags, error, result.stderr)
-            output = json.loads(result.stdout)
-            assert output == {"repo":"owner/repo","issue":8,"action":expected,
-                              "comment_url":expected}, output
+            if expected == "write-error":
+                assert result.returncode != 0 and not result.stdout, result
+                assert "synthetic API refusal" in result.stderr, result.stderr
+                assert "SYNTHETIC_EVIDENCE_ONLY" not in result.stderr, result.stderr
+            else:
+                assert result.returncode == 0, (flags, error, result.stderr)
+                output = json.loads(result.stdout)
+                assert output == {"repo":"owner/repo","issue":8,"action":expected,
+                                  "comment_url":expected}, output
             assert len(calls) == count, (flags, expected, calls)
             if expected == "reused":
                 assert calls == [
@@ -99,13 +124,19 @@ else:
                     ["gh","api","repos/owner/repo/issues/8/comments","--paginate","--slurp"],
                 ], calls
             else:
-                writes = [c for c in calls if "-f" in c]
+                writes = [c for c in calls if "--input" in c]
                 assert len(writes) == 1, calls
-                assert writes[0][-1].startswith("body=" + MARKER), writes
+                write = writes[0]
+                update = expected == "updated" or (expected == "write-error" and owned in comments)
+                endpoint = "repos/owner/repo/issues/comments/2" if update else "repos/owner/repo/issues/8/comments"
+                assert write == ["gh", "api", "-X", "PATCH" if update else "POST", endpoint, "--input", "-"], write
+                body = body_log.read_text(encoding="utf-8")
+                assert body.startswith(MARKER), body[:100]
                 if "--body-file" in flags:
-                    assert writes[0][-1] == "body=" + MARKER + "\n\ncustom\n"
-                if expected == "updated":
-                    assert writes[0][1:5] == ["api","-X","PATCH","repos/owner/repo/issues/comments/2"]
+                    original = Path(flags[flags.index("--body-file") + 1]).read_text(encoding="utf-8")
+                    expected_body = original if MARKER in original else f"{MARKER}\n\n{original.strip()}\n"
+                    assert body == expected_body
+                assert not any(arg.startswith("body=") for c in calls for arg in c), calls
             print(f"workpad CLI {expected} error={error} commands={len(calls)}")
 
 
