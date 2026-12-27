@@ -167,8 +167,27 @@ def classify(summary: dict[str, Any]) -> dict[str, list[str]]:
 
 
 def build_summary(repo: str, target: str, number_hint: int) -> dict[str, Any]:
-    pr = pr_view(repo, target)
-    number = int(pr.get("number") or number_hint)
+    try:
+        pr = pr_view(repo, target)
+    except json.JSONDecodeError:
+        raise SystemExit("PR view unavailable: invalid JSON") from None
+    if not isinstance(pr, dict):
+        raise SystemExit("PR view unavailable: expected a JSON object")
+    # Gate decisions and follow-up requests must describe the selected PR.
+    # Missing or unknown status fields cannot establish readiness.
+    number = pr.get("number")
+    if type(number) is not int or number <= 0 or (number_hint > 0 and number != number_hint):
+        raise SystemExit("PR number unavailable: expected the selected positive PR number")
+    for field, allowed_values in (
+        ("state", ("OPEN", "CLOSED", "MERGED")),
+        ("mergeable", ("MERGEABLE", "CONFLICTING", "UNKNOWN")),
+        ("reviewDecision", ("APPROVED", "CHANGES_REQUESTED", "REVIEW_REQUIRED", "", None)),
+    ):
+        value = pr.get(field)
+        if field not in pr or (value is not None and not isinstance(value, str)) or value not in allowed_values:
+            raise SystemExit(f"PR {field} unavailable: unexpected status")
+    if not isinstance(pr.get("isDraft"), bool):
+        raise SystemExit("PR isDraft unavailable: expected a boolean")
     # A missing or unusable feedback collection is not an empty collection.
     # Validate before reporting counts or classifying review status.
     for field in ("comments", "reviews"):
