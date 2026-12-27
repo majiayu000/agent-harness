@@ -299,6 +299,100 @@ else:
         assert not failures, failures
 
 
+def test_cli_gh_utf8_wire_locale() -> None:
+    """GitHub's JSON is UTF-8 regardless of the process locale."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        fake = r"""
+import json, os, sys
+from pathlib import Path
+root = Path(__file__).parent
+args = sys.argv[1:]
+with (root / "calls").open("a", encoding="ascii") as f:
+    print(json.dumps([Path(sys.argv[0]).name, *args]), file=f)
+if Path(sys.argv[0]).name == "git":
+    print("topic" if args[0] == "branch" else "abc123")
+elif args == ["api", "user", "-q", ".login"]:
+    print("operator")
+elif args == ["api", "repos/owner/repo/issues/8/comments", "--paginate", "--slurp"]:
+    sys.stdout.buffer.write((root / "comments.json").read_bytes())
+elif args[:2] == ["issue", "view"]:
+    sys.stdout.buffer.write((root / "issue.json").read_bytes())
+elif args[:2] == ["api", "-X"]:
+    assert args[-2:] == ["--input", "-"]
+    (root / "written.json").write_bytes(sys.stdin.buffer.read())
+    sys.stdout.buffer.write((root / "response.json").read_bytes())
+else:
+    sys.exit("unexpected synthetic command")
+"""
+        for name in ("gh", "git"):
+            path = root / name
+            path.write_text(f"#!{sys.executable}\n{fake}", encoding="utf-8")
+            path.chmod(0o755)
+        script = Path(__file__).with_name("workpad.py")
+        text = "状态 café 日本語 🚀"
+        failures = []
+        passed = 0
+        for source in ("comments", "issue", "response", "all", "ascii"):
+            for action in ("reused", "created", "updated"):
+                phrase = lambda key: text if source in (key, "all") else "plain"
+                owned = {
+                    **comment("operator", "2026-01-01", cid=2),
+                    "body": f"{MARKER}\n{phrase('comments')}",
+                    "html_url": "reused",
+                }
+                foreign = {
+                    **comment("other", "2026-01-02", cid=3),
+                    "body": f"{MARKER}\n{phrase('comments')}",
+                }
+                comments = [[foreign], [owned]] if action != "created" else [[foreign]]
+                issue = {
+                    "url": "https://github.com/owner/repo/issues/8",
+                    "number": 8, "title": phrase("issue"), "state": "OPEN",
+                    "labels": [{"name": phrase("issue")}],
+                    "assignees": [{"login": "operator"}],
+                }
+                response = {"html_url": action, "body": phrase("response")}
+                for name, payload in (("comments", comments), ("issue", issue), ("response", response)):
+                    (root / f"{name}.json").write_bytes(
+                        json.dumps(payload, ensure_ascii=False).encode("utf-8")
+                    )
+                (root / "calls").write_text("", encoding="ascii")
+                (root / "written.json").unlink(missing_ok=True)
+                env = {
+                    **os.environ, "PATH": str(root), "LC_ALL": "C",
+                    "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0",
+                }
+                args = [sys.executable, str(script), "owner/repo#8"]
+                if action == "updated":
+                    args.append("--replace")
+                result = subprocess.run(args, env=env, capture_output=True, text=True, encoding="utf-8")
+                calls = [json.loads(line) for line in (root / "calls").read_text().splitlines()]
+                try:
+                    assert result.returncode == 0, result.stderr
+                    assert json.loads(result.stdout) == {
+                        "repo": "owner/repo", "issue": 8, "action": action,
+                        "comment_url": action,
+                    }
+                    if action == "reused":
+                        assert len(calls) == 2 and not (root / "written.json").exists(), calls
+                    else:
+                        assert len(calls) == 6, calls
+                        assert calls[-1] == [
+                            "gh", "api", "-X", "PATCH" if action == "updated" else "POST",
+                            "repos/owner/repo/issues/comments/2" if action == "updated"
+                            else "repos/owner/repo/issues/8/comments", "--input", "-",
+                        ], calls
+                        body = json.loads((root / "written.json").read_bytes())["body"]
+                        assert f"- Summary: {phrase('issue')}\n" in body, body
+                        assert f"- Labels: {phrase('issue')}\n" in body, body
+                    passed += 1
+                except AssertionError as err:
+                    failures.append((source, action, str(err)))
+        print(f"workpad UTF-8 wire: {passed}/15 cases passed")
+        assert not failures, failures
+
+
 def main() -> int:
     foreign_only = [comment("attacker", "2026-09-13T10:00:00Z", cid=1)]
     assert find_workpad(foreign_only, author_login="operator") is None
@@ -346,6 +440,7 @@ def main() -> int:
 
     test_cli_workpad_reuse()
     test_cli_comment_collection_shape()
+    test_cli_gh_utf8_wire_locale()
     print("test_workpad_find: ok")
     return 0
 
