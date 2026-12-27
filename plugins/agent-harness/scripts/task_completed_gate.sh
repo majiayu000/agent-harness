@@ -143,8 +143,12 @@ CDPATH= cd -- "$root" || {
 }
 
 failed=0
+carriage_return="$(printf '\r')"
 
 while IFS= read -r check || [ -n "$check" ]; do
+  # Normalize a Windows line ending before resolving the executable or argv.
+  # Only a terminal CR is removed; internal argument bytes remain unchanged.
+  check="${check%"$carriage_return"}"
   # Trim leading whitespace so indented comments match doctor.sh's
   # '^[[:space:]]*(#|$)' exclusion and are not treated as argv.
   check="${check#"${check%%[![:space:]]*}"}"
