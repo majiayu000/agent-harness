@@ -104,6 +104,19 @@ class CheckLookupTests(unittest.TestCase):
                     self.assertIn("check status unavailable", result.stderr)
                     self.assertEqual(result.stdout, "")
 
+    def test_invalid_check_entries_never_produce_a_clean_report(self) -> None:
+        for item in [
+            None, False, 7, "pending", [], {}, {"bucket": None},
+            {"bucket": []}, {"bucket": {}}, {"bucket": "unknown"},
+        ]:
+            with self.subTest(item=item):
+                payload = json.dumps([{"name": "healthy", "bucket": "pass"}, item])
+                result = self.sweep(payload, 0, "--fail-on-pending")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("invalid check entry at index 1", result.stderr)
+                self.assertEqual(result.stdout, "")
+                self.assertNotIn("Traceback", result.stderr)
+
     def test_command_errors_preserve_stderr(self) -> None:
         result = self.sweep("[]", 2, "--fail-on-blocking", error="authentication failed")
         self.assertNotEqual(result.returncode, 0)

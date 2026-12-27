@@ -108,6 +108,14 @@ def check_runs(repo: str, target: str) -> list[dict[str, Any]]:
     if not isinstance(payload, list):
         message = result.stderr.strip() or "check status unavailable: expected a JSON list"
         raise SystemExit(f"{' '.join(args)}\n{message}")
+    # The CLI contract defines five buckets. Incomplete or unrecognized
+    # entries cannot reliably establish a clean check status.
+    for index, check in enumerate(payload):
+        bucket = check.get("bucket") if isinstance(check, dict) else None
+        if not isinstance(bucket, str) or bucket not in {"pass", "fail", "pending", "skipping", "cancel"}:
+            raise SystemExit(
+                f"{' '.join(args)}\ncheck status unavailable: invalid check entry at index {index}"
+            )
     return payload
 
 
