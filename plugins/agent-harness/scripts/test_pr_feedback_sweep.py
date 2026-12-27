@@ -139,6 +139,65 @@ class CheckLookupTests(unittest.TestCase):
                     self.assertEqual(result.returncode, expected, result.stderr)
                     self.assertEqual(json.loads(result.stdout)["checks"], checks)
 
+    def inline_sweep(self, payload: str, format_name: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, str(SWEEP), "8", "--repo", "owner/repo",
+             "--format", format_name, "--fail-on-pending"],
+            env={
+                **self.env,
+                "GH_INLINE_PAGES": payload,
+                "GH_CHECKS_PAYLOAD": "[]",
+                "GH_CHECKS_EXIT": "0",
+            },
+            capture_output=True,
+            text=True,
+        )
+
+    def test_unusable_inline_collection_never_reports_a_clean_sweep(self) -> None:
+        comment = {"path": "a.py", "line": 7, "body": "Review required"}
+        for payload in [
+            "", "null", "{}", '"unavailable"', "false", "17", "not json",
+            json.dumps([comment, None]),
+            json.dumps([[comment], [False]]),
+            json.dumps([[comment], comment]),
+            json.dumps([[comment], [[[comment]]]]),
+        ]:
+            for format_name in ["json", "markdown"]:
+                with self.subTest(payload=payload, format=format_name):
+                    result = self.inline_sweep(payload, format_name)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(result.stdout, "")
+                    self.assertIn("inline comments unavailable", result.stderr)
+                    self.assertNotIn("Traceback", result.stderr)
+
+    def test_inline_collection_preserves_flat_paged_and_empty_controls(self) -> None:
+        comments = [
+            {"path": "a.py", "line": 7, "body": "First", "user": None},
+            {"path": "b.py", "original_line": 5, "body": "Second", "user": {"login": "sam"}},
+        ]
+        for payload, expected in [
+            ([], []), ([[]], []), ([[], []], []), (comments, comments),
+            ([[comments[0]], [], [comments[1]]], comments),
+        ]:
+            for format_name in ["json", "markdown"]:
+                with self.subTest(payload=payload, format=format_name):
+                    result = self.inline_sweep(json.dumps(payload), format_name)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stderr, "")
+                    if format_name == "json":
+                        summary = json.loads(result.stdout)
+                        self.assertEqual(summary["inline_comments"], expected)
+                        self.assertEqual(summary["inline_comments_count"], len(expected))
+                        self.assertEqual(summary["classification"]["pending"], [])
+                        self.assertEqual(summary["classification"]["blocking"], [])
+                    else:
+                        self.assertIn(f"- Inline comments: {len(expected)}", result.stdout)
+                        if expected:
+                            self.assertLess(result.stdout.index("a.py:7 unknown: First"),
+                                            result.stdout.index("b.py:5 sam: Second"))
+                        else:
+                            self.assertNotIn("## Inline Comment Excerpts", result.stdout)
+
     def test_markdown_keeps_inline_comments_without_a_user(self) -> None:
         comments = [
             {"path": "a.py", "line": 7, "user": None, "body": "Keep both cases"},

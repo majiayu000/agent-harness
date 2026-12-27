@@ -57,11 +57,14 @@ def parse_pr(target: str, repo: str | None) -> tuple[str, str, int]:
 
 
 def flatten_pages(payload: Any) -> list[dict[str, Any]]:
-    if isinstance(payload, list) and payload and all(isinstance(page, list) for page in payload):
-        return [item for page in payload for item in page]
-    if isinstance(payload, list):
-        return payload
-    return []
+    # An unusable API response cannot establish that a PR has no feedback.
+    if not isinstance(payload, list):
+        raise SystemExit("inline comments unavailable: expected a JSON list")
+    if payload and all(isinstance(page, list) for page in payload):
+        payload = [item for page in payload for item in page]
+    if not all(isinstance(item, dict) for item in payload):
+        raise SystemExit("inline comments unavailable: expected comment objects")
+    return payload
 
 
 def pr_view(repo: str, target: str) -> dict[str, Any]:
@@ -79,14 +82,17 @@ def pr_view(repo: str, target: str) -> dict[str, Any]:
 
 
 def inline_comments(repo: str, number: int) -> list[dict[str, Any]]:
-    payload = gh_json(
-        [
-            "api",
-            f"repos/{repo}/pulls/{number}/comments",
-            "--paginate",
-            "--slurp",
-        ]
-    )
+    try:
+        payload = gh_json(
+            [
+                "api",
+                f"repos/{repo}/pulls/{number}/comments",
+                "--paginate",
+                "--slurp",
+            ]
+        )
+    except json.JSONDecodeError:
+        raise SystemExit("inline comments unavailable: invalid JSON") from None
     return flatten_pages(payload)
 
 
