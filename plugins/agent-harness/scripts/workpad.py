@@ -70,22 +70,31 @@ def parse_issue(target: str, repo: str | None) -> tuple[str, int]:
 
 
 def flatten_pages(payload: Any) -> list[dict[str, Any]]:
-    if isinstance(payload, list) and payload and all(isinstance(page, list) for page in payload):
-        return [item for page in payload for item in page]
-    if isinstance(payload, list):
-        return payload
-    return []
+    # A successful subprocess is not proof that we have a complete comment
+    # collection. Never mistake an unexpected response for an empty issue.
+    if not isinstance(payload, list):
+        raise SystemExit("issue comments unavailable: expected a JSON list")
+    if payload and all(isinstance(page, list) for page in payload):
+        comments = [item for page in payload for item in page]
+    else:
+        comments = payload
+    if not all(isinstance(comment, dict) for comment in comments):
+        raise SystemExit("issue comments unavailable: expected comment objects")
+    return comments
 
 
 def issue_comments(repo: str, number: int) -> list[dict[str, Any]]:
-    payload = gh_json(
-        [
-            "api",
-            f"repos/{repo}/issues/{number}/comments",
-            "--paginate",
-            "--slurp",
-        ]
-    )
+    try:
+        payload = gh_json(
+            [
+                "api",
+                f"repos/{repo}/issues/{number}/comments",
+                "--paginate",
+                "--slurp",
+            ]
+        )
+    except json.JSONDecodeError:
+        raise SystemExit("issue comments unavailable: invalid JSON") from None
     return flatten_pages(payload)
 
 

@@ -203,6 +203,102 @@ else:
         print(f"workpad CLI exact target: {len(rejected)} rejected without commands; {len(valid_targets)} accepted")
 
 
+def test_cli_comment_collection_shape() -> None:
+    """Unusable comment reads must stop before a workpad POST or PATCH."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        fake = root / "gh"
+        fake.write_text(f"#!{sys.executable}\n" + r"""
+import json, os, sys
+from pathlib import Path
+args = sys.argv[1:]
+with open(os.environ["CALL_LOG"], "a") as f:
+    print(json.dumps(args), file=f)
+if args == ["api", "user", "-q", ".login"]:
+    print("operator")
+elif args == ["api", "repos/owner/repo/issues/8/comments", "--paginate", "--slurp"]:
+    sys.stdout.write(os.environ["COMMENTS"])
+elif args[:2] == ["api", "-X"]:
+    assert args[-2:] == ["--input", "-"]
+    body = json.load(sys.stdin)["body"]
+    assert body.startswith("## Agent Harness Workpad")
+    print(json.dumps({"html_url": "updated" if "PATCH" in args else "created"}))
+else:
+    sys.exit("unexpected fake command")
+""")
+        fake.chmod(0o755)
+        log = root / "log"
+        body_file = root / "body.md"
+        body_file.write_text(MARKER + "\nSynthetic status\n", encoding="utf-8")
+        script = Path(__file__).with_name("workpad.py")
+        owned = {**comment("operator", "2026-01-01", cid=2), "html_url": "reused"}
+        foreign = comment("other", "2026-01-02", cid=3)
+        deleted = {"id": 4, "body": MARKER, "user": None}
+        malformed = [
+            ("empty stdout", ""),
+            ("whitespace stdout", " \n"),
+            ("malformed JSON", "{"),
+            ("null", "null"),
+            ("object", '{"comments": []}'),
+            ("string", '"unexpected"'),
+            ("number", "12"),
+            ("boolean", "false"),
+            ("mixed pages", json.dumps([[owned], foreign])),
+            ("mixed objects", json.dumps([owned, [foreign]])),
+            ("flat null", "[null]"),
+            ("flat scalar", "[42]"),
+            ("page null", "[[null]]"),
+            ("page nested list", "[[[]]]"),
+        ]
+        valid = [
+            ("empty flat", [], "created"),
+            ("empty page", [[]], "created"),
+            ("empty pages", [[], []], "created"),
+            ("foreign flat", [foreign, deleted], "created"),
+            ("foreign pages", [[foreign], [], [deleted]], "created"),
+            ("owned flat", [owned, foreign, deleted], "updated"),
+            ("owned pages", [[], [foreign], [owned, deleted]], "updated"),
+        ]
+        calls_before_write = [
+            ["api", "user", "-q", ".login"],
+            ["api", "repos/owner/repo/issues/8/comments", "--paginate", "--slurp"],
+        ]
+        failures = []
+        for name, payload in malformed:
+            log.write_text("")
+            env = {**os.environ, "PATH": str(root), "CALL_LOG": str(log), "COMMENTS": payload}
+            result = subprocess.run([sys.executable, str(script), "owner/repo#8",
+                                     "--body-file", str(body_file)], env=env,
+                                    capture_output=True, text=True)
+            calls = [json.loads(line) for line in log.read_text().splitlines()]
+            if not (result.returncode != 0 and not result.stdout
+                    and "issue comments unavailable" in result.stderr
+                    and "Traceback" not in result.stderr
+                    and calls == calls_before_write):
+                failures.append((name, result.returncode, calls, result.stderr.splitlines()[-1:]))
+
+        for name, payload, action in valid:
+            log.write_text("")
+            env = {**os.environ, "PATH": str(root), "CALL_LOG": str(log),
+                   "COMMENTS": json.dumps(payload)}
+            result = subprocess.run([sys.executable, str(script), "owner/repo#8",
+                                     "--body-file", str(body_file)], env=env,
+                                    capture_output=True, text=True)
+            calls = [json.loads(line) for line in log.read_text().splitlines()]
+            assert result.returncode == 0, (name, result.stderr)
+            assert json.loads(result.stdout) == {"repo": "owner/repo", "issue": 8,
+                                                 "action": action, "comment_url": action}
+            assert calls[:2] == calls_before_write, calls
+            assert calls[2:] == [
+                ["api", "-X", "PATCH", "repos/owner/repo/issues/comments/2", "--input", "-"]
+                if action == "updated" else
+                ["api", "-X", "POST", "repos/owner/repo/issues/8/comments", "--input", "-"]
+            ], calls
+
+        print(f"workpad CLI comment collection: {len(malformed) - len(failures)}/{len(malformed)} malformed rejected before writes; {len(valid)} valid controls")
+        assert not failures, failures
+
+
 def main() -> int:
     foreign_only = [comment("attacker", "2026-09-13T10:00:00Z", cid=1)]
     assert find_workpad(foreign_only, author_login="operator") is None
@@ -249,6 +345,7 @@ def main() -> int:
     assert peak < 65536, f"selection used {peak} bytes of temporary storage"
 
     test_cli_workpad_reuse()
+    test_cli_comment_collection_shape()
     print("test_workpad_find: ok")
     return 0
 
