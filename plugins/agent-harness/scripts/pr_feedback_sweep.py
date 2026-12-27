@@ -169,8 +169,14 @@ def classify(summary: dict[str, Any]) -> dict[str, list[str]]:
 def build_summary(repo: str, target: str, number_hint: int) -> dict[str, Any]:
     pr = pr_view(repo, target)
     number = int(pr.get("number") or number_hint)
-    comments = pr.get("comments") or []
-    reviews = pr.get("reviews") or []
+    # A missing or unusable feedback collection is not an empty collection.
+    # Validate before reporting counts or classifying review status.
+    for field in ("comments", "reviews"):
+        items = pr.get(field)
+        if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
+            raise SystemExit(f"PR {field} unavailable: expected a JSON list of objects")
+    comments = pr["comments"]
+    reviews = pr["reviews"]
     inline = inline_comments(repo, number)
     checks = check_runs(repo, str(number))
 

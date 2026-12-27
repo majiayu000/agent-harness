@@ -20,7 +20,7 @@ import os
 import sys
 
 if sys.argv[1:3] == ["pr", "view"]:
-    print(json.dumps({
+    print(os.environ.get("GH_VIEW_PAYLOAD", json.dumps({
         "number": 8,
         "state": "OPEN",
         "isDraft": False,
@@ -29,7 +29,7 @@ if sys.argv[1:3] == ["pr", "view"]:
         "comments": [],
         "reviews": [],
         "statusCheckRollup": [],
-    }))
+    })))
 elif sys.argv[1] == "api":
     print(os.environ.get("GH_INLINE_PAGES", "[]"))
 elif sys.argv[1:3] == ["pr", "checks"]:
@@ -116,6 +116,42 @@ class CheckLookupTests(unittest.TestCase):
                 self.assertIn("invalid check entry at index 1", result.stderr)
                 self.assertEqual(result.stdout, "")
                 self.assertNotIn("Traceback", result.stderr)
+
+    def test_view_feedback_collections_require_object_arrays(self) -> None:
+        healthy = {
+            "number": 8, "state": "OPEN", "isDraft": False,
+            "mergeable": "MERGEABLE", "reviewDecision": "APPROVED",
+            "comments": [], "reviews": [],
+        }
+        for field in ("comments", "reviews"):
+            for value in (None, False, 0, "", {}, "unavailable", [None], [7]):
+                with self.subTest(field=field, value=value):
+                    malformed = {**healthy, field: value}
+                    self.env["GH_VIEW_PAYLOAD"] = json.dumps(malformed)
+                    result = self.sweep("[]", 0, "--fail-on-pending")
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(result.stdout, "")
+                    self.assertIn(f"PR {field} unavailable", result.stderr)
+            with self.subTest(missing=field):
+                self.env["GH_VIEW_PAYLOAD"] = json.dumps(
+                    {k: v for k, v in healthy.items() if k != field}
+                )
+                result = self.sweep("[]", 0, "--fail-on-pending")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
+                self.assertIn(f"PR {field} unavailable", result.stderr)
+
+        for comments, reviews in [([], []), ([{"body": "hello"}], []),
+                                  ([], [{"state": "APPROVED"}])]:
+            with self.subTest(comments=comments, reviews=reviews):
+                valid = {**healthy, "comments": comments, "reviews": reviews}
+                self.env["GH_VIEW_PAYLOAD"] = json.dumps(valid)
+                result = self.sweep("[]", 0, "--fail-on-pending")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                summary = json.loads(result.stdout)
+                self.assertEqual(summary["pr"], valid)
+                self.assertEqual(summary["top_level_comments"], comments)
+                self.assertEqual(summary["reviews"], reviews)
 
     def test_command_errors_preserve_stderr(self) -> None:
         result = self.sweep("[]", 2, "--fail-on-blocking", error="authentication failed")
