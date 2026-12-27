@@ -117,6 +117,49 @@ class CheckLookupTests(unittest.TestCase):
                 self.assertEqual(result.stdout, "")
                 self.assertNotIn("Traceback", result.stderr)
 
+    def test_view_root_must_be_an_object(self) -> None:
+        for payload in ["", "null", "[]", "false", '"unknown"', "not JSON"]:
+            with self.subTest(payload=payload):
+                self.env["GH_VIEW_PAYLOAD"] = payload
+                result = self.sweep("[]", 0, "--fail-on-pending")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("PR view unavailable", result.stderr)
+                self.assertEqual(result.stdout, "")
+                self.assertNotIn("Traceback", result.stderr)
+
+    def test_view_gate_requires_pr_identity_and_status(self) -> None:
+        healthy = {
+            "number": 8, "state": "OPEN", "isDraft": False,
+            "mergeable": "MERGEABLE", "reviewDecision": "APPROVED",
+            "comments": [], "reviews": [],
+        }
+        for field, values in [
+            ("number", [None, False, True, 0, -8, 9, "8", 8.0]),
+            ("state", [None, "", "INVALID", [], {}]),
+            ("isDraft", [None, "", 0, [], {}]),
+            ("mergeable", [None, "", "INVALID", [], {}]),
+            ("reviewDecision", [False, 0, "INVALID", [], {}]),
+        ]:
+            cases = [{**healthy, field: value} for value in values]
+            cases.append({k: v for k, v in healthy.items() if k != field})
+            for malformed in cases:
+                with self.subTest(field=field, malformed=malformed):
+                    self.env["GH_VIEW_PAYLOAD"] = json.dumps(malformed)
+                    result = self.sweep("[]", 0, "--fail-on-pending")
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(f"PR {field} unavailable", result.stderr)
+                    self.assertEqual(result.stdout, "")
+                    self.assertNotIn("Traceback", result.stderr)
+
+        for decision, pending in [("APPROVED", False), ("", True), (None, True),
+                                  ("REVIEW_REQUIRED", True)]:
+            with self.subTest(decision=decision):
+                valid = {**healthy, "reviewDecision": decision}
+                self.env["GH_VIEW_PAYLOAD"] = json.dumps(valid)
+                result = self.sweep("[]", 0, "--fail-on-pending")
+                self.assertEqual(result.returncode, 2 if pending else 0)
+                self.assertEqual(json.loads(result.stdout)["pr"], valid)
+
     def test_view_feedback_collections_require_object_arrays(self) -> None:
         healthy = {
             "number": 8, "state": "OPEN", "isDraft": False,
