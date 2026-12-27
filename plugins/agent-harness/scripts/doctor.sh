@@ -96,7 +96,6 @@ if [ "$root_resolved" -eq 1 ]; then
   git -C "$root" status --short || true
 else
   printf '%s\n' "- git repository: missing"
-  status="Blocked"
 fi
 
 section "GitHub"
@@ -203,6 +202,12 @@ for candidate in "make test" "make all" "npm test" "pnpm test" "bun test" "cargo
     printf '%s\n' "- possible: $candidate"
   fi
 done
+
+# A missing repository is a blocker, even if later checks also find missing
+# setup. Determine that final state after the setup diagnostics run.
+if [ "$root_resolved" -eq 0 ]; then
+  status="Blocked"
+fi
 
 section "Result"
 printf '%s\n' "$status"
