@@ -17,7 +17,8 @@ def run(args: list[str], *, allowed: set[int] | None = None) -> subprocess.Compl
     # gh colorizes `--json` on a pipe when CLICOLOR_FORCE is set. Child only.
     env = os.environ.copy()
     env["CLICOLOR_FORCE"] = "0"
-    result = subprocess.run(args, text=True, capture_output=True, env=env)
+    # gh outputs UTF-8 regardless of the Python process locale.
+    result = subprocess.run(args, text=True, encoding="utf-8", capture_output=True, env=env)
     if result.returncode not in allowed:
         message = result.stderr.strip() or result.stdout.strip() or "command failed"
         raise SystemExit(f"{' '.join(args)}\n{message}")

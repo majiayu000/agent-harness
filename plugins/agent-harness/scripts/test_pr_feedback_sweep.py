@@ -213,6 +213,73 @@ class CheckLookupTests(unittest.TestCase):
         print(f"CRLF excerpt peak bytes={peak}")
         self.assertLess(peak, 64 * 1024)
 
+    def test_gh_json_is_utf8_independent_of_locale(self) -> None:
+        # gh emits UTF-8 JSON even when Python's locale encoding is not UTF-8.
+        # Return the fixture's exact bytes, rather than letting the fake gh's
+        # own locale encode them. Exercise each subprocess call independently.
+        fixture = Path(self.temp.name)
+        gh = fixture / "gh"
+        gh.write_text(f"#!{sys.executable}\n" + """
+import sys
+from pathlib import Path
+
+kind = (
+    "view" if sys.argv[1:3] == ["pr", "view"]
+    else "inline" if sys.argv[1] == "api"
+    else "checks" if sys.argv[1:3] == ["pr", "checks"]
+    else None
+)
+if kind is None:
+    sys.exit("unexpected gh command")
+sys.stdout.buffer.write(Path(__file__).with_name(kind + ".json").read_bytes())
+""")
+        base_view = {
+            "number": 8, "state": "OPEN", "isDraft": False,
+            "mergeable": "MERGEABLE", "reviewDecision": "APPROVED",
+            "comments": [{"body": "plain"}],
+            "reviews": [{"body": "plain"}],
+        }
+        base_inline = [[{"body": "plain", "path": "a.py"}]]
+        base_checks = [{"name": "validate", "bucket": "pass", "description": "plain"}]
+        text = "审查结果 café 日本語 🚀"
+        for source in ["view", "inline", "checks", "all"]:
+            with self.subTest(source=source):
+                view = {
+                    **base_view,
+                    "title": text if source in {"view", "all"} else "plain",
+                    "comments": [{"body": text if source in {"view", "all"} else "plain"}],
+                    "reviews": [{"body": text if source in {"view", "all"} else "plain"}],
+                }
+                inline = [[{
+                    **base_inline[0][0],
+                    "body": text if source in {"inline", "all"} else "plain",
+                }]]
+                checks = [{
+                    **base_checks[0],
+                    "description": text if source in {"checks", "all"} else "plain",
+                }]
+                for kind, payload in [("view", view), ("inline", inline), ("checks", checks)]:
+                    (fixture / f"{kind}.json").write_bytes(
+                        json.dumps(payload, ensure_ascii=False).encode("utf-8")
+                    )
+                result = subprocess.run(
+                    [sys.executable, str(SWEEP), "8", "--repo", "owner/repo",
+                     "--format", "json", "--fail-on-pending"],
+                    env={
+                        **self.env, "LC_ALL": "C", "PYTHONUTF8": "0",
+                        "PYTHONCOERCECLOCALE": "0",
+                    },
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                summary = json.loads(result.stdout)
+                self.assertEqual(summary["pr"], view)
+                self.assertEqual(summary["reviews"], view["reviews"])
+                self.assertEqual(summary["top_level_comments"], view["comments"])
+                self.assertEqual(summary["inline_comments"], inline[0])
+                self.assertEqual(summary["checks"], checks)
+
     def test_successful_empty_array_is_valid(self) -> None:
         result = self.sweep("[]", 0, "--fail-on-blocking", "--fail-on-pending")
         self.assertEqual(result.returncode, 0, result.stderr)
