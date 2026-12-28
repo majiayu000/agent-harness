@@ -85,6 +85,47 @@ has_shell_metacharacters() {
   esac
 }
 
+# Resolve directory symlinks with physical cd and follow leaf symlinks using
+# readlink (without GNU-specific realpath/readlink -f). Compare the resolved
+# path on a component boundary, not a string prefix. Keep the original argv[0]
+# for execution so in-repository aliases retain their invocation semantics.
+is_repo_executable() (
+  path="$1"
+  physical_root="$(CDPATH="" cd -P -- "$root" && printf '%s.' "$PWD")" || return 1
+  physical_root="${physical_root%.}"
+  links=0
+
+  while :; do
+    parent="$(CDPATH="" cd -P -- "${path%/*}/" && printf '%s.' "$PWD")" || return 1
+    parent="${parent%.}"
+    path="${parent%/}/${path##*/}"
+
+    if [ ! -L "$path" ]; then
+      case "$path" in
+        "${physical_root%/}/"*)
+          [ -f "$path" ] && [ -x "$path" ]
+          return
+          ;;
+        *)
+          return 1
+          ;;
+      esac
+    fi
+
+    # Bound cyclic/changing links and fail closed if readlink is unavailable.
+    links=$((links + 1))
+    [ "$links" -le 40 ] || return 1
+    # -n avoids adding a delimiter; the sentinel preserves trailing newlines
+    # that are actually part of the link target.
+    target="$(readlink -n "$path" && printf '.')" || return 1
+    target="${target%.}"
+    case "$target" in
+      /*) path="$target" ;;
+      *) path="${parent%/}/$target" ;;
+    esac
+  done
+)
+
 # Resolve argv[0] to an executable path under the git toplevel, or an allowlisted
 # tool from PATH. Prints the resolved executable path on success.
 resolve_check_executable() {
@@ -131,6 +172,10 @@ resolve_check_executable() {
     return 1
   fi
 
+  if ! is_repo_executable "$candidate"; then
+    printf 'agent-harness: required check resolves outside repository root or cannot be resolved: %s\n' "$cmd" >&2
+    return 1
+  fi
   printf '%s\n' "$candidate"
   return 0
 }

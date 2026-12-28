@@ -52,7 +52,9 @@ Projects can add `.agent-harness/required-checks.txt` with one command per line
   (non-zero exit) instead of silently succeeding. Missing `python3` is irrelevant:
   the gate does not parse hook stdin with Python under enforcement.
 - Lines are executed as **argv arrays** against an allowlisted set of tools or
-  repo-relative executables. Freeform shell via `sh -lc` is not used.
+  repo-relative executables whose resolved paths remain under the repository
+  root, including when a file or directory is a symlink. Freeform shell via
+  `sh -lc` is not used. This is a path check, not an execution sandbox.
 - `doctor.sh` resolves the same effective root before Repository / GitHub /
   required-checks / validation diagnostics so readiness matches enforcement, and
   reports `Blocked` when `AGENT_HARNESS_ENFORCE=1` and the required-checks file is
