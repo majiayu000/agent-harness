@@ -427,5 +427,46 @@ sys.stdout.buffer.write(Path(__file__).with_name(kind + ".json").read_bytes())
         self.assertEqual(summary["classification"]["pending"], [])
 
 
+class MarkdownStorageTests(unittest.TestCase):
+    @staticmethod
+    def summary(reviews=(), comments=(), inline=()):
+        return {
+            "repo": "owner/repo", "pr": {"number": 8, "title": "fixture"},
+            "checks": [], "reviews_count": len(reviews),
+            "top_level_comments_count": len(comments), "inline_comments_count": len(inline),
+            "classification": {"blocking": [], "pending": [], "informational": []},
+            "reviews": reviews, "top_level_comments": comments, "inline_comments": inline,
+        }
+
+    def test_large_render_avoids_copying_the_complete_document(self):
+        from pr_feedback_sweep import render_markdown
+        author = "a" * 300
+        count = 20000
+        reviews = [{"state": "APPROVED", "author": {"login": author}}] * count
+        summary = self.summary(reviews)
+        expected = render_markdown(self.summary()).replace("- Reviews: 0", f"- Reviews: {count}")
+        expected += "\n## Review Summaries\n" + f"- APPROVED by {author}\n" * count
+        tracemalloc.start()
+        try:
+            actual = render_markdown(summary)
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        self.assertEqual(actual, expected)
+        print(f"markdown render peak={peak}")
+        self.assertLess(peak, 18_000_000)
+
+    def test_trailing_whitespace_and_comment_output(self):
+        from pr_feedback_sweep import render_markdown
+        summary = self.summary(
+            [{"state": "APPROVED", "author": {"login": "审查"}, "submittedAt": "now   "}],
+            [{"body": "first\nsecond", "author": {"login": "a"}}],
+            [{"body": "last\u2003", "path": "file.py", "line": 4}])
+        self.assertTrue(render_markdown(summary).endswith(
+            "## Review Summaries\n- APPROVED by 审查 now\n\n"
+            "## Top-Level Comment Excerpts\n- a: first\n\n"
+            "## Inline Comment Excerpts\n- file.py:4 unknown: last\n"))
+
+
 if __name__ == "__main__":
     unittest.main()

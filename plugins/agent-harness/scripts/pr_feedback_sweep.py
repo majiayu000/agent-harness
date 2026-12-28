@@ -298,7 +298,12 @@ def render_markdown(summary: dict[str, Any]) -> str:
             lines.append(f"- {path}:{line} {comment_excerpt(comment)}")
         lines.append("")
 
-    return "\n".join(lines).rstrip() + "\n"
+    # Trim the final line before joining instead of copying the entire report.
+    while not lines[-1].strip():
+        lines.pop()
+    lines[-1] = lines[-1].rstrip()
+    lines.append("")
+    return "\n".join(lines)
 
 
 def main() -> int:
